@@ -1,7 +1,7 @@
 /**
  * Settings → Web search: the sources the agent's `web_search` tool tries,
- * top to bottom — the free search, Exa, Firecrawl or treg with the user's
- * key, and the built-in search of models the user connected (ChatGPT, Claude, …).
+ * top to bottom — the free search, Exa, Firecrawl, treg or TinyFish with the
+ * user's key, and the built-in search of models the user connected (ChatGPT, Claude, …).
  * When one fails the next answers and the agent is told. Drag rows to
  * reorder; each change saves at once. Keys go in and never come back out
  * (only their last four characters); saving one adds its service.
@@ -33,10 +33,11 @@ const SERVICES: Record<WebSearchService, { label: string; env: string; site: str
     placeholder: 'Paste your treg API key',
     note: 'treg tries its providers in turn and bills each attempt, misses included. Every search here is capped at $0.25; treg\'s own default cap is $1.',
   },
+  tinyfish: { label: 'TinyFish', env: 'TINYFISH_API_KEY', site: 'agent.tinyfish.ai', url: 'https://agent.tinyfish.ai/api-keys', placeholder: 'Paste your TinyFish API key' },
 }
 
 /** The key rows, in the order the keys section shows them. */
-const KEY_SERVICES: WebSearchService[] = ['exa', 'firecrawl', 'treg']
+const KEY_SERVICES: WebSearchService[] = ['exa', 'firecrawl', 'treg', 'tinyfish']
 
 function KeyRow({ service, settings }: { service: WebSearchService; settings: WebSearchSettings }) {
   const meta = SERVICES[service]
@@ -180,7 +181,7 @@ export function WebSearchSettingsPage() {
             {onlyFree && (
               <PanelRow
                 label="Only the free search is set up"
-                description="Add an Exa, Firecrawl or treg key below, or connect a model with built-in search, for a more reliable source and a fallback."
+                description="Add an Exa, Firecrawl, treg or TinyFish key below, or connect a model with built-in search, for a more reliable source and a fallback."
               />
             )}
           </PanelSection>

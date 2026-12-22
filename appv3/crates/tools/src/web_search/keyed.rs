@@ -1,12 +1,13 @@
-//! Exa, Firecrawl and treg search with the user's own key.
+//! Exa, Firecrawl, treg and TinyFish search with the user's own key.
 //!
 //! Keys live in `credentials.yaml` under the providers `exa` / `firecrawl` /
-//! `treg` (`EXA_API_KEY` / `FIRECRAWL_API_KEY` / `TREG_API_KEY`); a variable
-//! exported before the server started wins, like every other key.
-//! `EXA_BASE_URL`, `FIRECRAWL_API_URL` (Firecrawl's own name, for self-hosted
-//! servers) and `TREG_BASE_URL` point a source elsewhere.
+//! `treg` / `tinyfish` (`EXA_API_KEY` / `FIRECRAWL_API_KEY` / `TREG_API_KEY` /
+//! `TINYFISH_API_KEY`); a variable exported before the server started wins,
+//! like every other key. `EXA_BASE_URL`, `FIRECRAWL_API_URL` (Firecrawl's own
+//! name, for self-hosted servers), `TREG_BASE_URL` and `TINYFISH_BASE_URL`
+//! point a source elsewhere.
 
-use super::{hit, post_json, post_json_no_redirect, Query, SourceError};
+use super::{get_json_no_redirect, hit, post_json, post_json_no_redirect, Query, SourceError};
 use appv3_core::credentials;
 use serde_json::{json, Value};
 
@@ -27,9 +28,12 @@ impl Service {
     /// treg routes one search across its own search providers; treg names the
     /// key a token and reads it from `X-Treg-Token`.
     pub const TREG: Service = Service { provider: "treg", label: "treg", key_name: "TREG_API_KEY", base_name: "TREG_BASE_URL", default_base: "https://treg.to" };
+    /// TinyFish Search reads its key from `X-API-Key`.
+    pub const TINYFISH: Service =
+        Service { provider: "tinyfish", label: "TinyFish", key_name: "TINYFISH_API_KEY", base_name: "TINYFISH_BASE_URL", default_base: "https://api.search.tinyfish.ai" };
 
     pub fn by_provider(id: &str) -> Option<&'static Service> {
-        [&Self::EXA, &Self::FIRECRAWL, &Self::TREG].into_iter().find(|s| s.provider == id)
+        [&Self::EXA, &Self::FIRECRAWL, &Self::TREG, &Self::TINYFISH].into_iter().find(|s| s.provider == id)
     }
     /// Base URL without a trailing slash.
     pub fn base(&self) -> String {
@@ -192,6 +196,69 @@ pub(crate) fn parse_treg(v: &Value) -> Vec<Value> {
             let url = text(r, &["url", "link"])?;
             let title = text(r, &["title", "name"]).unwrap_or_default();
             Some(hit(&title, &url, &clip(&passage(r))))
+        })
+        .collect()
+}
+
+/// Results TinyFish Search returns per page; it takes a page, not a count.
+pub(crate) const TINYFISH_PAGE_SIZE: usize = 10;
+
+/// The last page TinyFish Search serves (pages count from 0).
+const TINYFISH_LAST_PAGE: usize = 10;
+
+/// The longest query TinyFish Search takes, in characters.
+const TINYFISH_MAX_QUERY_CHARS: usize = 2000;
+
+/// What OpenAgentd tells TinyFish it is, in `X-TF-Client-Name`.
+pub(crate) const TINYFISH_CLIENT_NAME: &str = "openagentd";
+
+/// `GET {base}/?query=…&page=…` on TinyFish Search: about ten ranked results
+/// a page, pages 0 to 10. The window the model asked for is read from the
+/// pages it spans (at most three for the tool's 20-result maximum); an empty
+/// page ends the search, and a later page that fails keeps the rows already
+/// read. The key rides in `X-API-Key` and redirects are refused, so it only
+/// reaches the configured base URL. The query is cut by characters; a long
+/// non-ASCII query can still be refused for its URL length.
+pub async fn tinyfish(base: &str, key: &str, q: &Query) -> Result<Vec<Value>, SourceError> {
+    let (n, skip) = q.window(TINYFISH_PAGE_SIZE * (TINYFISH_LAST_PAGE + 1));
+    if n <= skip {
+        return Ok(vec![]);
+    }
+    let query: String = q.text.chars().take(TINYFISH_MAX_QUERY_CHARS).collect();
+    let headers = [("x-api-key", key), ("x-tf-client-name", TINYFISH_CLIENT_NAME), ("accept", "application/json")];
+    let mut rows = vec![];
+    let first = skip / TINYFISH_PAGE_SIZE;
+    for page in first..=((n - 1) / TINYFISH_PAGE_SIZE) {
+        let page_s = page.to_string();
+        let answer = get_json_no_redirect("TinyFish", &format!("{base}/"), &[("query", query.as_str()), ("page", page_s.as_str())], &headers, 30).await;
+        let v = match answer {
+            Ok(v) => v,
+            Err(_) if !rows.is_empty() => break,
+            Err(e) => return Err(e),
+        };
+        let Some(items) = v.get("results").and_then(Value::as_array) else {
+            if !rows.is_empty() {
+                break;
+            }
+            return Err(SourceError::other("TinyFish sent an unexpected answer"));
+        };
+        if items.is_empty() {
+            break;
+        }
+        rows.extend(parse_tinyfish(&v));
+    }
+    Ok(rows.into_iter().skip(skip - first * TINYFISH_PAGE_SIZE).take(q.max).collect())
+}
+
+pub(crate) fn parse_tinyfish(v: &Value) -> Vec<Value> {
+    let items = v.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
+    items
+        .iter()
+        .filter_map(|r| {
+            let url = text(r, &["url"])?;
+            let title = text(r, &["title"]).unwrap_or_default();
+            let body = text(r, &["snippet"]).unwrap_or_default();
+            Some(hit(&title, &url, &clip(&body)))
         })
         .collect()
 }

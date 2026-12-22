@@ -1,5 +1,5 @@
-//! `/api/settings/web-search`: the ordered sources, Exa / Firecrawl / treg
-//! keys that go in and never come back out, the test search, and the `web`
+//! `/api/settings/web-search`: the ordered sources, Exa / Firecrawl / treg /
+//! TinyFish keys that go in and never come back out, the test search, and the `web`
 //! tool's search routing through what was saved. One test: settings are process-global.
 
 use crate::local_app;
@@ -14,6 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const KEY: &str = "exa-secret-123456";
 const TREG_KEY: &str = "treg-secret-123456";
+const TINYFISH_KEY: &str = "tinyfish-secret-123456";
 
 /// A stand-in for Exa: results for [`KEY`], 401 for any other key, and 429
 /// once `quota` is set in the query.
@@ -38,6 +39,19 @@ async fn fake_treg() -> String {
             (401, json!({"detail": "invalid token"}))
         } else {
             (200, json!({"output": {"results": [{"title": "treg one", "url": "https://one.example", "snippet": "from treg"}], "count": 1}, "raw": {}, "_treg": {"served_by": "exa.web.search"}}))
+        }
+    })
+    .await
+}
+
+/// A stand-in for TinyFish Search: one result for [`TINYFISH_KEY`], 401 for
+/// any other key.
+async fn fake_tinyfish() -> String {
+    fake(|req| {
+        if !req.to_ascii_lowercase().contains(&format!("x-api-key: {TINYFISH_KEY}")) {
+            (401, json!({"error": "invalid key"}))
+        } else {
+            (200, json!({"query": "rust", "results": [{"position": 1, "site_name": "one", "title": "TinyFish one", "url": "https://tf.example", "snippet": "from tinyfish"}], "total_results": 1, "page": 0}))
         }
     })
     .await
@@ -92,10 +106,11 @@ async fn fake(answer: fn(&str) -> (u16, Value)) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn web_search_settings_keys_test_and_tool() {
     let root = tempfile::tempdir().unwrap();
-    local_app::isolated_home(root.path(), &["EXA_API_KEY", "FIRECRAWL_API_KEY", "TREG_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"]);
+    local_app::isolated_home(root.path(), &["EXA_API_KEY", "FIRECRAWL_API_KEY", "TREG_API_KEY", "TINYFISH_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"]);
     std::env::set_var("OPENAGENTD_SNAPSHOT_MAINTENANCE_ENABLED", "false");
     std::env::set_var("EXA_BASE_URL", fake_exa().await);
     std::env::set_var("TREG_BASE_URL", fake_treg().await);
+    std::env::set_var("TINYFISH_BASE_URL", fake_tinyfish().await);
     std::env::set_var("ANTHROPIC_BASE_URL", fake_anthropic().await);
     let pool = local_app::migrated_pool().await;
     let s = appv3_core::settings();
@@ -207,6 +222,23 @@ async fn web_search_settings_keys_test_and_tool() {
     let out = search(&rs::web_search_settings(), &Query::new("rust", 5)).await;
     assert_eq!(serde_json::from_str::<Value>(&out).unwrap()[0]["title"], "treg one");
     let (_, v) = call(&app, "PUT", &format!("{uri}/keys/treg"), Some(json!({"api_key": ""}))).await;
+    assert_eq!(v["saved"], false);
+    assert_eq!(rs::web_search_settings().order, ["free"]);
+
+    // ── TinyFish: ranked results with the user's own key ────────────────
+    let (_, v) = call(&app, "GET", uri, None).await;
+    assert_eq!((source(&v, "tinyfish")["label"].as_str(), source(&v, "tinyfish")["available"].as_bool()), (Some("TinyFish"), Some(false)));
+    assert_eq!(v["keys"]["tinyfish"], json!({"saved": false, "hint": null, "env_pinned": false}));
+    let (st, v) = call(&app, "PUT", &format!("{uri}/keys/tinyfish"), Some(json!({"api_key": TINYFISH_KEY}))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({"saved": true, "hint": "…3456", "env_pinned": false}));
+    assert_eq!(rs::web_search_settings().order, ["tinyfish", "free"]);
+    let (_, v) = call(&app, "POST", &format!("{uri}/test"), Some(json!({"source": "tinyfish"}))).await;
+    assert_eq!((v["ok"].as_bool(), v["count"].as_i64()), (Some(true), Some(1)), "{v}");
+    assert_eq!(v["results"][0]["href"], "https://tf.example");
+    let out = search(&rs::web_search_settings(), &Query::new("rust", 5)).await;
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()[0]["title"], "TinyFish one");
+    let (_, v) = call(&app, "PUT", &format!("{uri}/keys/tinyfish"), Some(json!({"api_key": ""}))).await;
     assert_eq!(v["saved"], false);
     assert_eq!(rs::web_search_settings().order, ["free"]);
 }

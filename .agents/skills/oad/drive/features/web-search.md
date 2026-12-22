@@ -1,8 +1,8 @@
 # Web search
 
 Choose the sources the agent's `web` tool tries for a search, in order: the free search,
-Exa, Firecrawl or treg with your own key, and the built-in search of connected
-models (ChatGPT, Claude, Gemini, …). A failing source hands over to the next.
+Exa, Firecrawl, treg or TinyFish with your own key, and the built-in search of
+connected models (ChatGPT, Claude, Gemini, …). A failing source hands over to the next.
 
 ## Sub-features
 
@@ -10,7 +10,7 @@ models (ChatGPT, Claude, Gemini, …). A failing source hands over to the next.
   handle ("Drag to reorder <label>"), a rank, a "Test" button and a
   "Use <label>" switch. Turned-off rows sit below in the list "Turned off".
   Provider rows ask for "Model for <label>" before they can be on.
-- "Search API keys": key fields for Exa / Firecrawl / treg with Save, Test
+- "Search API keys": key fields for Exa / Firecrawl / treg / TinyFish with Save, Test
   and Remove key. Saving a key adds the service above the free search. treg
   is one key routed across its own search providers: its row says that
   each attempt is billed and that one search is capped at $0.25 (treg's

@@ -1,4 +1,4 @@
-use super::keyed::{exa, firecrawl, parse_exa, parse_firecrawl, parse_treg, treg};
+use super::keyed::{exa, firecrawl, parse_exa, parse_firecrawl, parse_tinyfish, parse_treg, tinyfish, treg};
 use super::*;
 use async_trait::async_trait;
 use serde_json::json;
@@ -133,6 +133,12 @@ async fn a_rejected_key_is_a_reason_without_the_key() {
     let (base, _) = stub(401, json!({"detail": "invalid token"})).await;
     let e = treg(&base, "treg-secret-4", &Query::new("q", 5)).await.unwrap_err();
     assert_eq!((e.0.as_str(), e.1), ("treg rejected the API key (HTTP 401)", FailKind::Auth));
+    let (base, _) = stub(401, json!({"error": "invalid key tf-secret-4"})).await;
+    let e = tinyfish(&base, "tf-secret-4", &Query::new("q", 5)).await.unwrap_err();
+    assert_eq!((e.0.as_str(), e.1), ("TinyFish rejected the API key (HTTP 401)", FailKind::Auth));
+    let (base, _) = stub(429, json!({})).await;
+    let e = tinyfish(&base, "tf-secret-4", &Query::new("q", 5)).await.unwrap_err();
+    assert_eq!((e.0.as_str(), e.1), ("TinyFish rate limit or quota reached (HTTP 429)", FailKind::Quota));
 }
 
 /// treg's routed answer keeps the serving provider's own row fields (read
@@ -246,6 +252,147 @@ async fn treg_a_page_past_its_fifty_results_asks_nothing() {
     assert!(treg(&base, "treg-secret-6", &at_cap).await.unwrap().is_empty(), "one row sits before the skipped 45");
     let req = seen.lock().unwrap()[0].clone();
     assert!(req.contains(r#""limit":50"#), "{req}");
+}
+
+/// `n` TinyFish rows, numbered from `from`.
+fn tinyfish_page(from: usize, n: usize) -> Value {
+    let rows: Vec<Value> = (from..from + n)
+        .map(|i| json!({"position": i, "site_name": "ex", "title": format!("T{i}"), "url": format!("https://ex.example/{i}"), "snippet": format!("s{i}")}))
+        .collect();
+    json!({"query": "q", "results": rows, "total_results": n, "page": 0})
+}
+
+/// TinyFish rows map to the shared title, link and snippet; a row without a
+/// string URL is dropped, and a non-string title or snippet reads as empty.
+#[test]
+fn tinyfish_rows_become_hits() {
+    let v = json!({"results": [
+        {"position": 1, "title": "One", "url": "https://one.example", "snippet": "first", "site_name": "one"},
+        {"position": 2, "title": 7, "url": "https://two.example", "snippet": null},
+        {"position": 3, "title": "No url", "snippet": "dropped"},
+        {"position": 4, "title": "Blank url", "url": "  ", "snippet": "dropped"},
+        {"position": 5, "title": "Number url", "url": 5},
+    ]});
+    assert_eq!(parse_tinyfish(&v), vec![json!({"title": "One", "href": "https://one.example", "body": "first"}), json!({"title": "", "href": "https://two.example", "body": ""})]);
+}
+
+#[tokio::test]
+async fn tinyfish_gets_its_search_with_the_key_in_a_header() {
+    let (base, seen) = stub(200, json!({"query": "q", "results": [{"position": 1, "title": "One", "url": "https://one.example", "snippet": "first"}], "page": 0})).await;
+    let r = tinyfish(&base, "tf-secret-1", &Query::new("rust async", 5)).await.unwrap();
+    assert_eq!(r, vec![json!({"title": "One", "href": "https://one.example", "body": "first"})]);
+    let req = seen.lock().unwrap()[0].clone();
+    let lower = req.to_ascii_lowercase();
+    assert!(req.starts_with("GET /?query=rust+async&page=0 "), "{req}");
+    assert!(lower.contains("x-api-key: tf-secret-1"), "{req}");
+    assert!(lower.contains("x-tf-client-name: openagentd"), "{req}");
+    assert!(!req.split("\r\n").next().unwrap().contains("tf-secret-1"), "the key is in the URL");
+}
+
+/// The query is cut to TinyFish's 2,000-character limit, by characters.
+#[tokio::test]
+async fn tinyfish_cuts_a_long_query_to_its_limit() {
+    let (base, seen) = stub(200, json!({"results": []})).await;
+    tinyfish(&base, "tf", &Query::new("é".repeat(2500), 5)).await.unwrap();
+    let req = seen.lock().unwrap()[0].clone();
+    let line = req.split("\r\n").next().unwrap();
+    assert_eq!(line.matches("%C3%A9").count(), 2000, "{}", &line[..80]);
+}
+
+/// The model's page and size are read from TinyFish's ten-result pages: page
+/// 2 of 8 is rows 8 to 15, which spans its pages 0 and 1.
+#[tokio::test]
+async fn tinyfish_reads_the_pages_a_window_spans() {
+    let (base, seen) = stub(200, tinyfish_page(0, 10)).await;
+    let q = Query { page: 2, max: 8, ..Query::new("q", 8) };
+    let r = tinyfish(&base, "tf", &q).await.unwrap();
+    // The stub answers the same ten rows for every page.
+    let titles: Vec<&str> = r.iter().map(|h| h["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["T8", "T9", "T0", "T1", "T2", "T3", "T4", "T5"]);
+    let lines: Vec<String> = seen.lock().unwrap().iter().map(|r| r.split("\r\n").next().unwrap().to_string()).collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].contains("&page=0 ") && lines[1].contains("&page=1 "), "{lines:?}");
+}
+
+/// An empty page ends the search: no further page is asked for.
+#[tokio::test]
+async fn tinyfish_an_empty_page_ends_the_search() {
+    let (base, seen) = stub(200, json!({"results": []})).await;
+    assert!(tinyfish(&base, "tf", &Query::new("q", 20)).await.unwrap().is_empty());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// A page shorter than ten does not end the search: the next page is still read.
+#[tokio::test]
+async fn tinyfish_a_short_page_still_reads_the_next() {
+    let (base, seen) = stub(200, tinyfish_page(0, 3)).await;
+    let r = tinyfish(&base, "tf", &Query::new("q", 20)).await.unwrap();
+    assert_eq!(r.len(), 6);
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+/// A later page that fails keeps the rows the earlier pages gave.
+#[tokio::test]
+async fn tinyfish_a_failed_later_page_keeps_what_was_read() {
+    appv3_providers::http::skip_system_roots_for_tests();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        for status in [200, 429] {
+            let Ok((mut sock, _)) = listener.accept().await else { return };
+            let mut buf = [0u8; 8192];
+            let _ = sock.read(&mut buf).await;
+            let b = if status == 200 { tinyfish_page(0, 10).to_string() } else { "{}".to_string() };
+            let resp = format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{b}", b.len());
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+    let r = tinyfish(&base, "tf", &Query::new("q", 20)).await.unwrap();
+    assert_eq!(r.len(), 10);
+}
+
+/// TinyFish serves pages 0 to 10: a window past its 110th result is empty and
+/// asks nothing.
+#[tokio::test]
+async fn tinyfish_a_page_past_its_last_asks_nothing() {
+    let (base, seen) = stub(200, tinyfish_page(0, 10)).await;
+    let past = Query { page: 12, max: 10, ..Query::new("q", 10) };
+    assert!(tinyfish(&base, "tf", &past).await.unwrap().is_empty());
+    assert!(seen.lock().unwrap().is_empty(), "a page past the last still called TinyFish");
+    let last = Query { page: 11, max: 10, ..Query::new("q", 10) };
+    assert_eq!(tinyfish(&base, "tf", &last).await.unwrap().len(), 10);
+    assert!(seen.lock().unwrap()[0].contains("&page=10 "));
+}
+
+/// A 200 without a `results` list (a proxy page, a changed API) is an error,
+/// not a successful empty search; an empty list is a real miss.
+#[tokio::test]
+async fn tinyfish_an_answer_without_results_is_an_error() {
+    let (base, _) = stub(200, json!({"detail": "not a search"})).await;
+    let e = tinyfish(&base, "tf", &Query::new("q", 5)).await.unwrap_err();
+    assert_eq!(e.0, "TinyFish sent an unexpected answer");
+    let (base, _) = stub(200, json!({"results": []})).await;
+    assert!(tinyfish(&base, "tf", &Query::new("q", 5)).await.unwrap().is_empty());
+}
+
+/// The key rides on the request, so a redirect must not carry it to another host.
+#[tokio::test]
+async fn tinyfish_refuses_a_redirect_and_keeps_the_key_off_its_target() {
+    let (target, target_seen) = stub(200, json!({"results": []})).await;
+    appv3_providers::http::skip_system_roots_for_tests();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let location = format!("{target}/");
+    tokio::spawn(async move {
+        let Ok((mut sock, _)) = listener.accept().await else { return };
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        let resp = format!("HTTP/1.1 307 Temporary Redirect\r\nlocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        let _ = sock.write_all(resp.as_bytes()).await;
+    });
+    let e = tinyfish(&base, "tf-secret-2", &Query::new("q", 5)).await.unwrap_err();
+    assert_eq!(e.0, "TinyFish redirected the request (HTTP 307)");
+    assert!(target_seen.lock().unwrap().is_empty(), "the key reached the redirect's target");
 }
 
 // ── router ──────────────────────────────────────────────────────────────
@@ -373,9 +520,10 @@ fn sources_have_the_names_the_user_knows() {
     assert_eq!(source_label("free"), "Free search");
     assert_eq!(source_label("exa"), "Exa");
     assert_eq!(source_label("treg"), "treg");
+    assert_eq!(source_label("tinyfish"), "TinyFish");
     assert_eq!(source_label("codex"), "ChatGPT search");
     assert_eq!(source_label("anthropic"), "Claude search");
-    assert!(is_known_source("codex") && is_known_source("openrouter") && is_known_source("treg"));
+    assert!(is_known_source("codex") && is_known_source("openrouter") && is_known_source("treg") && is_known_source("tinyfish"));
     assert!(!is_known_source("deepseek") && !is_known_source("copilot") && !is_known_source("bing"));
 }
 

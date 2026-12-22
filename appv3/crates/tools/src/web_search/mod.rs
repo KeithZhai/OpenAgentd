@@ -3,7 +3,7 @@
 //! tried top to bottom:
 //!
 //! - `free`: DuckDuckGo, then Exa's free endpoint ([`crate::web::free_search`]).
-//! - `exa` / `firecrawl` / `treg`: the user's own key ([`keyed`]).
+//! - `exa` / `firecrawl` / `treg` / `tinyfish`: the user's own key ([`keyed`]).
 //! - a model provider id (`codex`, `anthropic`, a plugin, …): that
 //!   provider's built-in search through the user's own login ([`model`]).
 //!
@@ -110,6 +110,16 @@ pub(crate) async fn post_json_no_redirect(name: &str, url: &str, headers: &[(&st
     post_json_on(http_no_redirect(), name, url, headers, body, timeout_s, ceiling).await
 }
 
+/// GET with `query` pairs and read a JSON answer, redirects refused (a 3xx
+/// is an error). Failures never carry the URL, which holds the query.
+pub(crate) async fn get_json_no_redirect(name: &str, url: &str, query: &[(&str, &str)], headers: &[(&str, &str)], timeout_s: u64) -> Result<Value, SourceError> {
+    let mut req = http_no_redirect().get(url).timeout(Duration::from_secs(timeout_s)).query(query);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    read_json(name, req, None).await
+}
+
 async fn post_json_on(
     client: &reqwest::Client,
     name: &str,
@@ -123,6 +133,11 @@ async fn post_json_on(
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
+    read_json(name, req, ceiling).await
+}
+
+/// Send `req` and read its JSON answer as a [`SourceError`]-typed result.
+async fn read_json(name: &str, req: reqwest::RequestBuilder, ceiling: Option<&str>) -> Result<Value, SourceError> {
     let resp = req.send().await.map_err(|e| SourceError::other(format!("{name} could not be reached ({})", if e.is_timeout() { "timed out" } else { "network error" })))?;
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
@@ -155,13 +170,14 @@ pub fn source_label(id: &str) -> String {
         "exa" => "Exa".into(),
         "firecrawl" => "Firecrawl".into(),
         "treg" => "treg".into(),
+        "tinyfish" => "TinyFish".into(),
         other => model::label(other),
     }
 }
 
 /// Whether `id` names a source this build knows.
 pub fn is_known_source(id: &str) -> bool {
-    matches!(id, "free" | "exa" | "firecrawl" | "treg") || model::can_search(id)
+    matches!(id, "free" | "exa" | "firecrawl" | "treg" | "tinyfish") || model::can_search(id)
 }
 
 /// Run one source, without fallback. `key` replaces the stored key and
@@ -179,6 +195,7 @@ pub async fn run_source(id: &str, model_id: Option<&str>, key: Option<&str>, q: 
         "exa" => keyed::exa(&keyed::Service::EXA.base(), &keyed::Service::EXA.key(key)?, q).await.map(Value::Array),
         "firecrawl" => keyed::firecrawl(&keyed::Service::FIRECRAWL.base(), &keyed::Service::FIRECRAWL.key(key)?, q).await.map(Value::Array),
         "treg" => keyed::treg(&keyed::Service::TREG.base(), &keyed::Service::TREG.key(key)?, q).await.map(Value::Array),
+        "tinyfish" => keyed::tinyfish(&keyed::Service::TINYFISH.base(), &keyed::Service::TINYFISH.key(key)?, q).await.map(Value::Array),
         other if model::can_search(other) => model::search(other, model_id, q).await,
         other => Err(SourceError::other(format!("'{other}' is not a web search source here"))),
     }

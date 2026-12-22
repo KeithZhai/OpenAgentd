@@ -1,9 +1,9 @@
 //! `/api/settings/web-search`: the ordered sources the
 //! `web` tool's search tries, the model each provider source searches with,
-//! the Exa / Firecrawl / treg keys, and a test search.
+//! the Exa / Firecrawl / treg / TinyFish keys, and a test search.
 //!
 //! Keys are stored in `credentials.yaml` under the providers `exa`,
-//! `firecrawl` and `treg`; they go in through `PUT .../keys/{service}` only
+//! `firecrawl`, `treg` and `tinyfish`; they go in through `PUT .../keys/{service}` only
 //! and come back as a masked hint. Saving a key adds its service to the order
 //! just above the free search; removing it takes the service out.
 
@@ -99,7 +99,7 @@ fn source_json(id: &str, cfg: &WebSearchSettings) -> Value {
 }
 
 fn settings_json(cfg: &WebSearchSettings) -> Value {
-    let mut ids = vec!["free".to_string(), "exa".into(), "firecrawl".into(), "treg".into()];
+    let mut ids = vec!["free".to_string(), "exa".into(), "firecrawl".into(), "treg".into(), "tinyfish".into()];
     ids.extend(provider_source_ids());
     // Enabled sources first, in the order they are tried; then the rest.
     let order = cfg.effective_order();
@@ -112,7 +112,7 @@ fn settings_json(cfg: &WebSearchSettings) -> Value {
         "order": order,
         "models": cfg.models,
         "sources": sorted.iter().map(|id| source_json(id, cfg)).collect::<Vec<_>>(),
-        "keys": {"exa": key_json(&Service::EXA), "firecrawl": key_json(&Service::FIRECRAWL), "treg": key_json(&Service::TREG)},
+        "keys": {"exa": key_json(&Service::EXA), "firecrawl": key_json(&Service::FIRECRAWL), "treg": key_json(&Service::TREG), "tinyfish": key_json(&Service::TINYFISH)},
         "no_search_providers": no_search,
     })
 }
@@ -185,7 +185,7 @@ fn service(id: &str) -> ApiResult<&'static Service> {
     Service::by_provider(id).ok_or_else(|| ApiError::not_found(format!("Unknown search service '{id}'")))
 }
 
-/// `PUT /keys/{exa|firecrawl|treg}` with `{api_key}`; an empty key removes it.
+/// `PUT /keys/{exa|firecrawl|treg|tinyfish}` with `{api_key}`; an empty key removes it.
 async fn put_key(AxPath(id): AxPath<String>, raw: Bytes) -> ApiResult<Response> {
     let v = body_value(&raw)?;
     let mut b = Body::new(&v)?;

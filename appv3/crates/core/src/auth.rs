@@ -13,13 +13,13 @@ pub const QS_TOKEN_PARAM: &str = "_token";
 /// Server-process variables no child process may inherit: any child holding
 /// the token could call the API with full rights, and an agent's command
 /// holding a web search key could spend the user's paid quota.
-pub const CHILD_ENV_SECRETS: [&str; 6] = [DESKTOP_TOKEN_ENV, ACCESS_KEY_ENV, HANDSHAKE_FILE_ENV, "EXA_API_KEY", "FIRECRAWL_API_KEY", "TREG_API_KEY"];
+pub const CHILD_ENV_SECRETS: [&str; 7] = [DESKTOP_TOKEN_ENV, ACCESS_KEY_ENV, HANDSHAKE_FILE_ENV, "EXA_API_KEY", "FIRECRAWL_API_KEY", "TREG_API_KEY", "TINYFISH_API_KEY"];
 
 /// The keyed web search providers' keys among [`CHILD_ENV_SECRETS`]. The
 /// server keeps using an exported one as a pinned key (it is moved into
 /// [`crate::env::keep_scrubbed`] before the variable is removed), while no
 /// child process inherits it.
-pub const PROVIDER_ENV_KEYS: [&str; 3] = ["EXA_API_KEY", "FIRECRAWL_API_KEY", "TREG_API_KEY"];
+pub const PROVIDER_ENV_KEYS: [&str; 4] = ["EXA_API_KEY", "FIRECRAWL_API_KEY", "TREG_API_KEY", "TINYFISH_API_KEY"];
 
 /// Set to `1` in every process an agent can drive: the server and
 /// `agentd run` set it on themselves before any thread starts, so the
